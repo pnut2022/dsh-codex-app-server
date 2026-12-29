@@ -1,0 +1,159 @@
+import { fingerprint, identity } from './threads.mjs'
+import { request, split, toolOutput, toolsFor } from './messages.mjs'
+
+function checkThread(start, model) {
+  if (start.isolatedDynamicTools !== true || start.instructionSources?.length !== 0 ||
+      start.sandbox?.type !== 'readOnly' || start.sandbox.networkAccess !== false ||
+      start.modelProvider !== 'openai' || start.model !== model) {
+    throw Error('Codex did not confirm the requested model and isolated tools. Check the Codex version and configuration.')
+  }
+  return start.thread.id
+}
+
+// One Codex turn may span multiple DSH steps. Suspend at each tool request
+// until the harness has applied its own permission policy and run the tool.
+export async function* exchange(ctx, options, directory, open, signal, threads, observeWindow) {
+  const { persona, current } = split(options)
+  const dynamicTools = toolsFor(options, directory)
+  const scope = identity(options.model, directory, persona, dynamicTools)
+  const prefix = options.messages.slice(0, current)
+  const key = options.sessionId
+  const cached = !options.purpose && threads.resume(key, scope, prefix)
+  let server = cached?.server, threadId = cached?.threadId, checkpoint, parked = false
+  let transcript = options.messages
+  try {
+    const { history, input } = await request(ctx, options, cached?.skip)
+    if (options.purpose === 'compaction') checkpoint = threads.checkpoint(key, options.model, prefix, signal)
+    if (cached) server.bind(signal)
+    else {
+      server = await open(signal)
+      const start = await server.rpc('thread/start', {
+        cwd: server.cwd, model: options.model, allowProviderModelFallback: false, ephemeral: true,
+        approvalPolicy: 'never', sandbox: 'read-only', isolatedDynamicTools: true, dynamicTools,
+        environments: [], selectedCapabilityRoots: [], baseInstructions: persona, developerInstructions: ''
+      })
+      threadId = checkThread(start, options.model)
+    }
+    if (history.length) await server.rpc('thread/inject_items', { threadId, items: history })
+    await server.rpc('turn/start', { threadId, input, environments: [], effort: options.reasoningEffort })
+
+    const waitForModel = () => server.watchdog(420000, 'No Codex activity for seven minutes. Check the connection and retry.')
+    waitForModel()
+    let text = '', usage, index = 0, activity = ''
+    const started = Date.now()
+    let nextNotice = started + 30000
+    // Only show elapsed time as status. Never replay reasoning as conversation.
+    function* endActivity() {
+      if (!activity) return
+      yield { type: 'block-end', index, block: { type: 'reasoning', text: activity } }
+      activity = ''
+      index++
+    }
+    function* endText() {
+      if (!text) return
+      yield { type: 'block-end', index, block: { type: 'text', text } }
+      text = ''
+      index++
+    }
+    const comments = new Set()
+    const seenCalls = new Set()
+    while (true) {
+      const { id, method, params: p } = await server.next()
+      if (method === 'item/tool/call' && id != null) {
+        if (p?.threadId !== threadId || !dynamicTools.some(t => t.name === p.tool) ||
+            p.namespace || !p.callId || seenCalls.has(p.callId)) {
+          throw Error('Unexpected or duplicate tool request from Codex.')
+        }
+        seenCalls.add(p.callId)
+        server.watchdog(0)
+        const block = { type: 'tool-call', id: p.callId, name: p.tool, arguments: JSON.stringify(p.arguments) }
+        yield* endActivity()
+        yield* endText()
+        yield { type: 'block-start', index, blockType: block.type }
+        yield { type: 'tool-call-delta', index, id: block.id, name: block.name, argumentsDelta: block.arguments }
+        yield { type: 'block-end', index, block }
+        const step = yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        signal.throwIfAborted()
+        transcript = step.messages
+        const result = step.messages.findLast(m => m.role === 'tool' && m.toolCallId === p.callId)
+        if (!result) throw Error('Missing DSH tool result. Stopped to avoid executing the command twice.')
+        const contentItems = await toolOutput(ctx, result, signal)
+        server.send({ id, result: { success: !result.isError, contentItems } })
+        waitForModel()
+        index = 0
+        usage = undefined
+        continue
+      }
+      if (p?.threadId !== threadId) continue
+      const boundary = method === 'item/started' || method === 'item/completed'
+      if (boundary || method?.endsWith('/delta') || method === 'thread/tokenUsage/updated' || method === 'turn/started') {
+        server.refresh()
+      }
+      if (boundary && p.item?.type === 'reasoning' && !text && Date.now() >= nextNotice) {
+        const seconds = Math.floor((Date.now() - started) / 1000)
+        const note = (activity ? '\n' : '') + 'Codex · ' + seconds + ' s'
+        if (!activity) yield { type: 'block-start', index, blockType: 'reasoning' }
+        activity += note
+        yield { type: 'reasoning-delta', index, text: note }
+        nextNotice = Date.now() + 60000
+      }
+      if (method === 'item/started' && p.item.type === 'agentMessage' && p.item.phase === 'commentary') {
+        comments.add(p.item.id)
+      }
+      if (method === 'model/rerouted' && p.toModel !== options.model) {
+        throw Error('Codex changed the selected model. Please select a supported model in DSH.')
+      }
+      if (method === 'thread/tokenUsage/updated') {
+        observeWindow(options.model, p.tokenUsage.modelContextWindow)
+        usage = p.tokenUsage.last
+      }
+      if (method === 'item/agentMessage/delta' && !comments.has(p.itemId) && p.delta) {
+        yield* endActivity()
+        if (!text) yield { type: 'block-start', index, blockType: 'text' }
+        text += p.delta
+        yield { type: 'text-delta', index, text: p.delta }
+      }
+      if (method === 'item/completed' && p.item.type === 'agentMessage' &&
+          p.item.phase !== 'commentary' && !text && p.item.text) {
+        yield* endActivity()
+        text = p.item.text
+        yield { type: 'block-start', index, blockType: 'text' }
+        yield { type: 'text-delta', index, text }
+      }
+      if (method === 'turn/completed') {
+        server.watchdog(0)
+        yield* endActivity()
+        if (p.turn.status !== 'completed') throw Error(p.turn.error?.message ?? p.turn.status)
+        if (!text.trim()) throw Error('Codex returned no final text.')
+        if (checkpoint) {
+          await checkpoint.save(text)
+          checkpoint = undefined
+        }
+        if (!options.purpose && key && !signal.aborted) {
+          const answer = { role: 'assistant', content: [{ type: 'text', text }] }
+          threads.park(key, { server, threadId, scope, model: options.model, history: fingerprint([...transcript, answer]) })
+          parked = true
+        }
+        yield* endText()
+        if (usage) {
+          const cached = usage.cachedInputTokens ?? 0
+          const written = usage.cacheWriteInputTokens ?? 0
+          // DSH uses this sample for context pressure. Summing every prompt
+          // in a multi-tool turn would greatly overstate the live context.
+          yield { type: 'usage', usage: {
+            inputTokens: Math.max(0, usage.inputTokens - cached - written),
+            cacheReadTokens: cached, outputTokens: usage.outputTokens,
+            ...(written ? { cacheWriteTokens: written } : {}),
+            ...(usage.reasoningOutputTokens ? { reasoningTokens: usage.reasoningOutputTokens } : {}),
+            ...(usage.totalTokens === usage.inputTokens + usage.outputTokens ? { totalTokens: usage.totalTokens } : {})
+          } }
+        }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+    }
+  } finally {
+    checkpoint?.close()
+    if (!parked) server?.close()
+  }
+}
