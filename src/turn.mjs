@@ -1,5 +1,5 @@
 import { fingerprint, identity } from './threads.mjs'
-import { request, split, toolOutput, toolsFor } from './messages.mjs'
+import { newInbox, request, split, toolOutput, toolsFor } from './messages.mjs'
 
 function checkThread(start, model) {
   if (start.isolatedDynamicTools !== true || start.instructionSources?.length !== 0 ||
@@ -35,7 +35,7 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
       threadId = checkThread(start, options.model)
     }
     if (history.length) await server.rpc('thread/inject_items', { threadId, items: history })
-    await server.rpc('turn/start', { threadId, input, environments: [], effort: options.reasoningEffort })
+    const startedTurn = await server.rpc('turn/start', { threadId, input, environments: [], effort: options.reasoningEffort })
 
     const waitForModel = () => server.watchdog(420000, 'No Codex activity for seven minutes. Check the connection and retry.')
     waitForModel()
@@ -74,10 +74,15 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
         yield { type: 'block-end', index, block }
         const step = yield { type: 'finish', reason: { kind: 'tool-calls' } }
         signal.throwIfAborted()
+        const inbox = await newInbox(ctx, transcript, step.messages, signal)
         transcript = step.messages
         const result = step.messages.findLast(m => m.role === 'tool' && m.toolCallId === p.callId)
         if (!result) throw Error('Missing DSH tool result. Stopped to avoid executing the command twice.')
         const contentItems = await toolOutput(ctx, result, signal)
+        if (inbox.length) {
+          if (!startedTurn?.turn?.id) throw Error('Codex did not provide a turn ID for incoming messages.')
+          await server.rpc('turn/steer', { threadId, expectedTurnId: startedTurn.turn.id, input: inbox })
+        }
         server.send({ id, result: { success: !result.isError, contentItems } })
         waitForModel()
         index = 0

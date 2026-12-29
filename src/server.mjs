@@ -89,7 +89,14 @@ export async function connect(signal) {
     if (failure) throw failure
     child.stdin.write(JSON.stringify(row) + '\n')
   }
+  // A second dynamic tool call may arrive before turn/steer is acknowledged.
+  // Queue interleaved events for the outer consumer in their original order.
+  const pending = []
   async function next() {
+    signal?.throwIfAborted()
+    return pending.length ? pending.shift() : readRow()
+  }
+  async function readRow() {
     const { value, done } = await lines.next()
     signal?.throwIfAborted()
     if (failure) throw failure
@@ -105,7 +112,11 @@ export async function connect(signal) {
     watchdog(60000, 'Codex did not respond to ' + method + ' within 60 seconds.')
     send({ id, method, params })
     while (true) {
-      const row = await next()
+      const row = await readRow()
+      if (row.method && method === 'turn/steer') {
+        pending.push(row)
+        continue
+      }
       if (row.method && row.id != null) throw Error('Unexpected tool call during ' + method)
       if (row.method || row.id !== id) continue
       watchdog(0)
@@ -116,7 +127,7 @@ export async function connect(signal) {
 
   try {
     await rpc('initialize', {
-      clientInfo: { name: 'dsh_codex_app_server', version: '0.1.0' },
+      clientInfo: { name: 'dsh_codex_app_server', version: '0.2.0' },
       capabilities: { experimentalApi: true }
     })
     send({ method: 'initialized' })

@@ -41,6 +41,7 @@ function setup(...scripts) {
       bind(next) { this.signal = next },
       async rpc(method, params) {
         this[method] = params
+        if (method === 'turn/start') return { turn: { id: 'turn-1' } }
         if (method === 'model/list') return { data: [{ model, displayName: 'Example', inputModalities: ['text', 'image', 'audio'] }] }
         if (method === 'thread/start') return {
           isolatedDynamicTools: true, instructionSources: [], thread: { id: 't' },
@@ -235,4 +236,90 @@ test('Codex capacity and cache accounting replace the initial estimate on the ne
   assert.deepEqual(chunks.at(-2).usage, {
     inputTokens: 8, cacheReadTokens: 10, cacheWriteTokens: 1, outputTokens: 8, reasoningTokens: 5, totalTokens: 27
   })
+})
+
+function notice(kind, value, id) {
+  return { ...user(value), id, source: { kind } }
+}
+
+test('blank persona stays explicit even if DSH omits the system message', async () => {
+  for (const body of [null, '', '  ']) {
+    const { run, servers } = setup({})
+    const system = { role: 'system', content: [text(body)] }
+    await run({ messages: body === null ? options.messages : [system, ...options.messages] })
+    const start = servers[0]['thread/start']
+    assert.equal(start.baseInstructions, '')
+    assert.equal(start.developerInstructions, '')
+    assert.equal(start.isolatedDynamicTools, true)
+  }
+})
+
+test('Empty restricts delegation controls for children only, including restored children', () => {
+  const { ctx, events } = setup()
+  ctx.llm = { registerAdapter() {} }
+  ctx.agentPresets = { composedPreset: scope => scope.preset }
+  apply(ctx)
+  const calls = []
+  for (const [preset, level, subagentDepth] of [
+    ['standard', 1, 1], ['codex-empty', 0, 0], ['codex-empty', 1, 0], ['codex-empty', 0, 1]
+  ]) {
+    events['agent/created']({ agent: {
+      ctx: { preset, tools: { restrict: args => calls.push(args.deny) } },
+      options: { subagentDepth }, session: { header: { delegationDepth: level } }
+    } })
+  }
+  assert.deepEqual(calls, Array(2).fill(['subagent', 'interrupt_agent', 'wait_agent']))
+})
+
+test('delegations, follow-ups and settlement notices each wake a fresh Codex turn', async () => {
+  const { run, servers } = setup({}, {}, {})
+  const history = []
+  for (const [i, kind] of ['agent-message', 'agent-message', 'subagent-settled'].entries()) {
+    history.push(notice(kind, 'payload-' + i, 'msg-' + i))
+    await run({ messages: [...history, notice('runtime-context', 'scope', 'ctx')] })
+    assert.deepEqual(servers[i]['turn/start'].input, [{ type: 'text', text: 'payload-' + i }])
+    history.push(ok)
+  }
+  await assert.rejects(run({ messages: [...history, notice('runtime-context', 'snapshot', 'ctx')] }), /fresh user/)
+})
+
+test('agent inbox is delivered once before a pending tool resumes', async () => {
+  const { run, servers } = setup({ events: [call, ...done] })
+  const first = notice('user', 'check', 'msg-0')
+  await run({ messages: [first] })
+  await run({ messages: [
+    structuredClone(first), result, notice('runtime-context', 'metadata', 'ctx'),
+    notice('agent-message', 'update', 'msg-1'), notice('subagent-settled', 'done', 'msg-2')
+  ] })
+  assert.deepEqual(servers[0]['turn/steer'], {
+    threadId: 't', expectedTurnId: 'turn-1',
+    input: [{ type: 'text', text: 'update' }, { type: 'text', text: 'done' }]
+  })
+  assert.equal(servers[0].sent.length, 1)
+})
+
+test('only an already answered, empty settlement receipt is skipped', async () => {
+  const { ctx, events } = setup()
+  ctx.llm = { registerAdapter() {} }
+  ctx.agentPresets = { composedPreset: () => 'codex-empty' }
+  ctx.sessionTitle = { get: () => 'Chat' }
+  apply(ctx)
+  const inbox = notice('agent-message', 'result', 'm')
+  inbox.source.senderSessionId = 'child'
+  const receipt = notice('subagent-settled', 'completed', 'r')
+  Object.assign(receipt.source, { senderSessionId: 'child', stopReason: 'completed' })
+  receipt.content.push(text('It sent you a message just before finishing, so its closing message is omitted.'))
+  async function run(messages, last = ok, extra = []) {
+    const agent = { session: { deriveMessages: () => [inbox, last] } }
+    const decision = await events['agent/pre-step']({ agent, modelSelection: { provider }, messages },
+      () => ({ kind: 'enter', messages: [...messages, ...extra] }))
+    return decision.messages.length
+  }
+  assert.equal(await run([receipt]), 0)
+  assert.equal(await run([receipt, user('question')]), 2)
+  assert.equal(await run([receipt], ok, [user('extra')]), 2)
+  assert.equal(await run([receipt], { role: 'assistant', content: [{ type: 'tool-call' }] }), 1)
+  assert.equal(await run([{ ...receipt, content: [text('completed'), text('real answer')] }]), 1)
+  receipt.source.senderSessionId = 'different-child'
+  assert.equal(await run([receipt]), 1)
 })

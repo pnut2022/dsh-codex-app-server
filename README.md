@@ -10,19 +10,37 @@ A community model provider for DSH. ChatGPT authentication stays in Codex. DSH o
 
 1. 在 Codex Desktop 或 CLI 用 ChatGPT 登录。CLI 用户可用 `codex login status` 检查。
 2. 退出要更新的 DSH 实例。选用对应 profile 的一条命令。
-3. 重新打开 DSH，在模型菜单选择 **Codex App Server · ChatGPT** 下的模型和推理等级。建议从原生 **Minimal** 开始。
+3. 重新打开 DSH，在模型菜单选择 **Codex App Server · ChatGPT** 下的模型和推理等级。要使用空人设与子代理，在新对话中选 **Empty**。原生 **Minimal** 和 **Standard** 保留原有设置。
 
 ```sh
 # DSH Desktop
-dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.1.0
+dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.2.0
 
 # DSH Web
-dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.1.0
+dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.2.0
 ```
 
-Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.1.0` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
+Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.2.0` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
 
-插件只注册 `codex-app-server` 这个模型提供方。它不替你切换默认模型、安装角色、开启团队或改变访问权限。需要不同角色时新建会话，第一条消息说明分工即可。
+插件注册 `codex-app-server` 模型提供方及独立的 `codex-empty` 预设。安装包不更改默认模型、默认预设、团队开关或访问权限。已开始的会话保留各自的预设。
+
+## Empty 与子代理
+
+Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。主会话可以用 `subagent` 创建独立会话，用 `list_agents` 查成员，用 `send_message` 追问或续接，用 `wait_agent` 等回报，用 `interrupt_agent` 中断工作。子级只保留 Shell、读图、查成员及发消息。最多委派一层，并发上限沿用 DSH 的子智能体设置。无需打开 Agent Teamwork。
+
+[DSH spawn](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-rc.1/packages/subagent/subagent-spawn-in-process) 为成员创建新对话。父级要在派单中交代所需信息。默认继承模型选择和工作目录，成员共用文件，建议把不同文件交给不同成员。Full Access 下成员也可以更改本机文件。通过 Shell 另起的 `codex exec` 进程不加入 DSH 的成员树。
+
+试用时可在新对话中发送以下消息。
+
+> 请用 subagent 找两名成员，分别心算 317 × 43 和 317 × 40 + 317 × 3。等两位都完成再比较结果。不要操作文件。
+
+打开主会话右上角的**会话面板 → 子智能体**。创建首位成员后才出现这个区域。悬停查看状态、耗时和用量。点成员行尾箭头打开侧栏，多位成员可以并排查看。可以给成员直接发消息，完成结果也会回到在线的主会话。
+
+### 空人设的边界
+
+Empty 的主、子会话都使用空人设。适配器向 Codex 显式传入空的 `baseInstructions` 和 `developerInstructions`。保留工具声明、必要运行环境、通讯身份、委派任务和交付说明。子代理不会自动继承父对话历史。服务端自身的指令不在插件控制范围内。
+
+在测试版本上，使用隔离的本地模型端点对比了三种输入。省略 `baseInstructions` 时隔离线程拒绝启动。单个空格仍生成一条开发者消息。空字符串只留下工具定义和用户输入。
 
 ## 工作方式
 
@@ -53,7 +71,7 @@ Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShe
 
 在仓库根目录运行 `npm test`，离线测试使用模拟 App Server。真实会话会使用登录账号的额度。可以在测试目录放一张图片和一个文本文件，请模型各读取一次，随后执行 `/compact`，再要求它不调用工具复述两份材料中的关键信息。重启后再试一次，可分别验证原生复用和 DSH 摘要恢复。
 
-要卸载，先把默认模型切回其他提供方，退出 DSH，再运行对应命令并重启。
+要卸载，先把默认预设切回原生模式、默认模型切回其他提供方，退出 DSH，再运行对应命令并重启。
 
 ```sh
 dsh plugin --profile desktop remove dsh-codex-app-server

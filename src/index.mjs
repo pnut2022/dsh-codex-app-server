@@ -3,7 +3,7 @@ import { threadCache } from './threads.mjs'
 import { exchange } from './turn.mjs'
 
 export const name = 'dsh-codex-app-server'
-export const inject = ['llm', 'agents', 'sessionTitle', 'attachments', 'workingDirectory']
+export const inject = ['llm', 'agents', 'sessionTitle', 'attachments', 'workingDirectory', 'agentPresets', 'tools']
 const provider = 'codex-app-server'
 
 // model/list does not report context capacity. Use a conservative DSH budget
@@ -123,11 +123,42 @@ export function createAdapter(ctx, open = connect) {
   }
 }
 
+// In DSH 0.4 a child that used send_message as its final action also
+// produces a notice with no answer. Only skip the exact receipt when
+// this agent already answered that sender and has nothing else to do.
+function answeredReceipt(session, messages) {
+  if (messages.length !== 1) return false
+  const { source, content } = messages[0]
+  if (source?.kind !== 'subagent-settled' || source.stopReason !== 'completed' ||
+      !source.senderSessionId || content.length !== 2 || content[1].type !== 'text' ||
+      content[1].text !== 'It sent you a message just before finishing, so its closing message is omitted.') return false
+  const history = session.deriveMessages()
+  const reply = history.at(-1)
+  const incoming = history.at(-2)?.source
+  return incoming?.kind === 'agent-message' && incoming.senderSessionId === source.senderSessionId &&
+    reply?.role === 'assistant' && reply.content.some(b => b.type === 'text' && b.text.trim()) &&
+    !reply.content.some(b => b.type === 'tool-call')
+}
+
 export function apply(ctx) {
   ctx.llm.registerAdapter([provider], createAdapter(ctx))
+  // Enforce the cap in DSH as well as hiding the recruitment tool from
+  // children. Other presets retain their own delegation policy.
+  ctx.on('agent/created', ({ agent }) => {
+    if (ctx.agentPresets.composedPreset(agent.ctx) === 'codex-empty' &&
+        Math.max(agent.session.header.delegationDepth ?? 0, agent.options?.subagentDepth ?? 0) > 0) {
+      agent.ctx.tools.restrict({ deny: ['subagent', 'interrupt_agent', 'wait_agent'] })
+    }
+  })
   // Give new Codex chats a local title before DSH schedules an auxiliary model.
   ctx.on('agent/pre-step', ({ agent, modelSelection, messages }, next) => {
-    if (modelSelection.provider === provider && !ctx.sessionTitle.get(agent.session)) {
+    if (modelSelection.provider !== provider) return next()
+    if (answeredReceipt(agent.session, messages) && ctx.agentPresets.composedPreset(agent.ctx) === 'codex-empty') {
+      return Promise.resolve(next()).then(decision =>
+        decision.kind === 'enter' && decision.messages.length === 1 && decision.messages[0] === messages[0]
+          ? { ...decision, messages: [] } : decision)
+    }
+    if (!ctx.sessionTitle.get(agent.session)) {
       const first = messages.find(m => m.source?.kind === 'user')
       const line = first?.content.find(b => b.type === 'text')?.text ?? 'Codex'
       ctx.sessionTitle.rename(agent.session, Array.from(line.trim().replace(/\s+/g, ' ')).slice(0, 40).join(''))

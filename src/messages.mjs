@@ -40,13 +40,31 @@ export function toolsFor(options, directory) {
   }))
 }
 
+// These DSH inbox messages can start a fresh turn. A runtime snapshot,
+// a checkpoint or a tool result alone must never repeat an old request.
+function isInbox(message) {
+  return message.role === 'user' && ['user', 'agent-message', 'subagent-settled'].includes(message.source?.kind)
+}
+
+// wait_agent can finish in the same step that the inbox receives the
+// actual answer. Forward the new payload before the next model step.
+export async function newInbox(ctx, previous, messages, signal) {
+  const known = new Set(previous.filter(isInbox).map(m => m.id ?? m))
+  const input = []
+  for (const m of messages) {
+    if (!isInbox(m) || known.has(m.id ?? m)) continue
+    input.push(...await parts(ctx, m, signal, 'input'))
+  }
+  return input
+}
+
 export function split({ messages, system, purpose }) {
   const instructions = messages.filter(m => m.role === 'system')
     .flatMap(m => m.content.filter(b => b.type === 'text').map(b => b.text))
-  const persona = [system, ...instructions].filter(Boolean).join('\n').trim() || 'You are a helpful assistant.'
+  const persona = [system, ...instructions].filter(Boolean).join('\n').trim()
   // DSH's compaction prompt has no source. Checkpoints and injected context
   // must survive a new ephemeral Codex thread.
-  const current = messages.findLastIndex(m => m.role === 'user' && (purpose || !m.source || m.source.kind === 'user'))
+  const current = messages.findLastIndex(m => m.role === 'user' && (purpose || !m.source || isInbox(m)))
   if (current < 0 || messages.slice(current + 1).some(m => ['assistant', 'tool'].includes(m.role))) {
     throw Error('No fresh user input. Send a new message to continue without repeating an interrupted tool.')
   }
