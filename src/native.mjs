@@ -1,5 +1,6 @@
 import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { newInbox } from './messages.mjs'
+import { bindingStore } from './threads.mjs'
 import { usageChunk } from './turn.mjs'
 
 export const isNative = (ctx, agent) =>
@@ -23,14 +24,7 @@ function parse(value) {
 // DSH owns the storage root, write ordering and durability. No transcript,
 // credential or model response is copied into this index.
 export function nativeStore(ctx) {
-  let pending
-  ctx.effect(() => () => pending?.then(domain => domain.close()))
-  return async () => {
-    pending ??= ctx.storageDomain.open({
-      name: 'codex_native', version: 1, tables: { threads: { valueSchema: { parse } } }
-    }).catch(error => { pending = undefined; throw error })
-    return (await pending).table('threads')
-  }
+  return bindingStore(ctx, 'codex_native', parse)
 }
 
 const modes = new Map([

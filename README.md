@@ -10,19 +10,35 @@ A community model provider for DSH. ChatGPT authentication stays in Codex. Empty
 
 1. 在 Codex Desktop 或 CLI 用 ChatGPT 登录。CLI 用户可用 `codex login status` 检查。
 2. 退出要更新的 DSH 实例。选用对应 profile 的一条命令。
-3. 重新打开 DSH，在模型菜单选择 **Codex App Server · ChatGPT** 下的模型和推理等级。要使用空人设与子代理，在新对话中选 **Empty**。原生 **Minimal** 和 **Standard** 保留原有设置。
+3. 重新打开 DSH，在模型菜单选择 **Codex App Server · ChatGPT** 下的模型和推理等级。在新对话发第一条消息前选择预设。原生 **Minimal** 和 **Standard** 保留原有设置。
 
 ```sh
 # DSH Desktop
-dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.3.1
+dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.4.0
 
 # DSH Web
-dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.3.1
+dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.4.0
 ```
 
-Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.3.1` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
+Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.4.0` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
 
-插件注册 `codex-app-server` 模型提供方及 `codex-empty`、`codex-native` 两个预设。安装包不更改默认模型、默认预设、团队开关或访问权限。已开始的会话保留各自的预设。
+插件注册 `codex-app-server` 模型提供方和下列三个预设。安装包不更改默认模型、默认预设、团队开关或访问权限。已开始的会话保留各自的预设。
+
+| 新对话预设 | 模型可用的工具 | 长对话与重启 |
+| --- | --- | --- |
+| Empty | DSH 工具，临时隔离线程 | DSH 文字摘要和近期消息 |
+| Empty Persistent (实验) | DSH 工具直接调用，另有少量 Codex 工具 | Codex 原生压缩，重启后续接原线程 |
+| Codex Native | 原生 Codex 工具、指令和项目上下文 | Codex 原生压缩和持久线程 |
+
+## 试用 Empty Persistent
+
+新建对话，选 **Empty Persistent (实验)** 和 **Codex App Server · ChatGPT**。继续在 DSH 里交代任务、查看成员和验收。普通成员默认用 Empty，工程师可指定 `codex-native`。团队开关无需调整。想切回稳定版时另开 Empty 对话即可。
+
+- 预设 ID 是 `codex-persistent`。它传入空人设，关闭 Codex 的技能说明、原生多智能体及环境上下文。Codex 的工作目录是临时空目录，执行沙箱为只读。项目 Shell、读图和派单都使用 `dsh` 命名空间，按 DSH 自己的权限执行。**DSH Full Access 仍然可以写项目及其他目录。**
+- 本机测试的 Windows 环境下有 7 个直接调用的 DSH 工具。额外出现的 `functions.exec` 用于运行 JavaScript，`functions.wait` 等待脚本，`functions.send_message_to_user_async` 发送本轮内的公开消息。脚本等待与 DSH 的 `wait_agent` 各自独立。插件请求排除原生 Shell 等嵌套工具。此模式没有开启显式工具隔离，其他 Codex 版本、账号和本地配置的实际工具列表可能不同。
+- 自动压缩由 Codex 决定。空闲时输入 `/compact` 可手动触发一次 [App Server 原生压缩](https://learn.chatgpt.com/docs/app-server)。压缩后端由 Codex 和模型服务决定。DSH 保留原聊天记录，不再为同一次压缩请求文字摘要。另一个进程或独立客户端不应同时修改这条 Codex 线程。
+- DSH 和本机 Codex 分别保存会话。DSH 存储域 `codex_persistent` 仅记录线程关联、工作目录、模型、创建时间、消息数和校验值。每轮结束释放进程，下一轮历史匹配时通过 `thread/resume` 续接。同一回合的工具调用共用一个进程。模型或工具变化、历史编辑、分支、上轮未完成时，从 DSH 可见历史新建线程，超长历史可能需要额外处理。原线程丢失或工作目录变化时会报错。请保留相同账号和 Codex 数据目录。
+- 实验预设使用官方二进制的实验性协议字段。升级 Codex 后可先用测试对话验证一次读图、派单和压缩后续聊。Windows 下如显示 `PTY shell exited during startup`，检查 DSH 终端和 Windows 沙箱启动情况。插件不会自动提升权限或重试命令。
 
 ## 在 Empty 里招原生 Codex 工程师
 
@@ -65,7 +81,7 @@ Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。
 
 在测试版本上，使用隔离的本地模型端点对比了三种输入。省略 `baseInstructions` 时隔离线程拒绝启动。单个空格仍生成一条开发者消息。空字符串只留下工具定义和用户输入。
 
-## Empty 和其他 DSH 预设的工作方式
+## Empty 与其他使用临时线程的 DSH 预设
 
 - 在 DSH 0.4 Windows 的持久 PowerShell 工具说明中提示规避中文弯双引号的转义问题。遇到含弯双引号且返回非零退出码的命令时，附上诊断提示。原命令不会被自动改写或重试。
 
@@ -77,7 +93,7 @@ Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。
 
 ### 上下文压缩
 
-Empty、Minimal 等由 DSH 管理历史的会话使用 DSH 的 `/compact` 和自动压缩。DSH 调用配置的摘要模型生成可读文字，插件不再额外发起 `thread/compact/start`。无需设置 `DSH_CODEX_COMPACTION`。
+Empty、Minimal 等由 DSH 管理历史的会话使用 DSH 的 `/compact` 和自动压缩。DSH 调用配置的摘要模型生成可读文字，插件不再额外发起 `thread/compact/start`。无需设置 `DSH_CODEX_COMPACTION`。Empty Persistent 的同名命令仅操作该会话的 Codex 线程。
 
 DSH 写入摘要后，下一轮从该摘要和保留的近期消息重建线程，重启后也使用同一份历史。若工具还在执行，当前回合会先收完工具结果。摘要生成失败或被 DSH 拒绝时，原历史仍然有效。
 

@@ -22,6 +22,19 @@ export function identity(model, directory, persona, tools) {
   return digest([model, directory, persona, tools])
 }
 
+// Each preset owns its storage domain. DSH serializes and persists these
+// bindings independently of the adapter process and the live thread cache.
+export function bindingStore(ctx, name, parse) {
+  let pending
+  ctx.effect(() => () => pending?.then(domain => domain.close()))
+  return async () => {
+    pending ??= ctx.storageDomain.open({
+      name, version: 1, tables: { threads: { valueSchema: { parse } } }
+    }).catch(error => { pending = undefined; throw error })
+    return (await pending).table('threads')
+  }
+}
+
 export function threadCache() {
   const idle = new Map()
   const enabled = process.env.DSH_CODEX_REUSE !== '0'

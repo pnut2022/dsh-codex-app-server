@@ -1,5 +1,6 @@
 import { fingerprint, identity } from './threads.mjs'
 import { newInbox, request, split, toolOutput, toolsFor } from './messages.mjs'
+import { namespace } from './persistent.mjs'
 
 // DSH uses the last sample for context pressure. Summing every prompt in
 // a multi-tool turn would greatly overstate the live context.
@@ -31,18 +32,26 @@ function lastCheckpoint(messages) {
 
 // One Codex turn may span multiple DSH steps. Suspend at each tool request
 // until the harness has applied its own permission policy and run the tool.
-export async function* exchange(ctx, options, directory, open, signal, threads, observeWindow) {
+export async function* exchange(ctx, options, directory, open, signal, threads, observeWindow, durable) {
   const { persona, current } = split(options)
   const dynamicTools = toolsFor(options, directory)
   const scope = identity(options.model, directory, persona, dynamicTools)
   const key = options.sessionId
-  const cached = !options.purpose && threads.resume(key, scope, options.messages.slice(0, current))
+  const cached = !durable && !options.purpose && threads.resume(key, scope, options.messages.slice(0, current))
   let server = cached?.server, threadId = cached?.threadId, parked = false
   let transcript = options.messages
   const initialCheckpoint = lastCheckpoint(transcript)
   try {
-    const { history, input } = await request(ctx, options, cached ? current : 0)
-    if (cached) server.bind(signal)
+    let binding
+    if (durable) {
+      if (persona) throw Error('Empty Persistent requires an empty DSH persona.')
+      server = await open(signal)
+      binding = await durable.store.attach(server, durable.session, directory, options, current, dynamicTools)
+      threadId = binding.threadId
+    }
+    const { history, input } = await request(ctx, options, cached ? current : binding?.skip, durable ? namespace : undefined)
+    if (binding) await binding.begin()
+    else if (cached) server.bind(signal)
     else {
       server = await open(signal)
       const start = await server.rpc('thread/start', {
@@ -54,10 +63,11 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
     }
     if (history.length) await server.rpc('thread/inject_items', { threadId, items: history })
     const startedTurn = await server.rpc('turn/start', { threadId, input, environments: [], effort: options.reasoningEffort })
+    if (durable) server.bind(signal, { threadId, turnId: startedTurn.turn.id })
 
     const waitForModel = () => server.watchdog(420000, 'No Codex activity for seven minutes. Check the connection and retry.')
     waitForModel()
-    let text = '', usage, index = 0, activity = ''
+    let text = '', usage, index = 0, activity = '', onlyUpdates = false
     const started = Date.now()
     let nextNotice = started + 30000
     // Only show elapsed time as status. Never replay reasoning as conversation.
@@ -71,6 +81,7 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
       if (!text) return
       yield { type: 'block-end', index, block: { type: 'text', text } }
       text = ''
+      onlyUpdates = false
       index++
     }
     const comments = new Set()
@@ -80,7 +91,7 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
       if (method === 'item/tool/call' && id != null) {
         const tool = dynamicTools.find(t => t.name === p?.tool)
         if (p?.threadId !== threadId || !tool ||
-            p.namespace || !p.callId || seenCalls.has(p.callId)) {
+            (durable ? p.namespace !== namespace : !!p.namespace) || !p.callId || seenCalls.has(p.callId)) {
           throw Error('Unexpected or duplicate tool request from Codex.')
         }
         seenCalls.add(p.callId)
@@ -128,7 +139,14 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
         yield { type: 'reasoning-delta', index, text: note }
         nextNotice = Date.now() + 60000
       }
-      if (method === 'item/started' && p.item.type === 'agentMessage' && p.item.phase === 'commentary') {
+      if (boundary && p.item?.type === 'contextCompaction' && durable && !text) {
+        const note = (activity ? '\n' : '') + (method === 'item/started' ? 'Codex · 压缩上下文' : 'Codex · 已压缩上下文')
+        if (!activity) yield { type: 'block-start', index, blockType: 'reasoning' }
+        activity += note
+        yield { type: 'reasoning-delta', index, text: note }
+      }
+      if (method === 'item/started' && p.item.type === 'agentMessage' &&
+          (p.item.phase === 'commentary' || (durable && p.item.delivery === 'async'))) {
         comments.add(p.item.id)
       }
       if (method === 'model/rerouted' && p.toModel !== options.model) {
@@ -142,14 +160,17 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
         yield* endActivity()
         if (!text) yield { type: 'block-start', index, blockType: 'text' }
         text += p.delta
+        onlyUpdates = false
         yield { type: 'text-delta', index, text: p.delta }
       }
       if (method === 'item/completed' && p.item.type === 'agentMessage' &&
-          p.item.phase !== 'commentary' && !text && p.item.text) {
+          p.item.phase !== 'commentary' && (!text || onlyUpdates) && p.item.text) {
         yield* endActivity()
-        text = p.item.text
-        yield { type: 'block-start', index, blockType: 'text' }
-        yield { type: 'text-delta', index, text }
+        if (!text) yield { type: 'block-start', index, blockType: 'text' }
+        onlyUpdates = durable && p.item.delivery === 'async'
+        const delta = p.item.text + (onlyUpdates ? '\n\n' : '')
+        text += delta
+        yield { type: 'text-delta', index, text: delta }
       }
       if (method === 'turn/completed') {
         server.watchdog(0)
@@ -158,8 +179,11 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
         if (!text.trim()) throw Error('Codex returned no final text.')
         // DSH can commit a summary while a tool is running. Finish the tool
         // turn, but never cache its old context under the shortened history.
-        if (!options.purpose && key && !signal.aborted && initialCheckpoint === lastCheckpoint(transcript)) {
-          const answer = { role: 'assistant', content: [{ type: 'text', text }] }
+        const answer = { role: 'assistant', content: [{ type: 'text', text }] }
+        if (binding) {
+          signal.throwIfAborted()
+          await binding.commit([...transcript, answer])
+        } else if (!options.purpose && key && !signal.aborted && initialCheckpoint === lastCheckpoint(transcript)) {
           threads.park(key, { server, threadId, scope, history: fingerprint([...transcript, answer]) })
           parked = true
         }

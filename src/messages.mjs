@@ -81,7 +81,7 @@ export function split({ messages, system, purpose }) {
   return { persona, current }
 }
 
-export async function request(ctx, options, skip = 0) {
+export async function request(ctx, options, skip = 0, namespace) {
   const { messages, signal } = options
   const { persona, current } = split(options)
   const history = []
@@ -99,7 +99,7 @@ export async function request(ctx, options, skip = 0) {
       const call = calls.get(m.toolCallId)
       calls.delete(m.toolCallId)
       history.push(
-        { type: 'function_call', name: call.name, call_id: call.id, arguments: call.arguments },
+        { type: 'function_call', ...(namespace ? { namespace } : {}), name: call.name, call_id: call.id, arguments: call.arguments },
         { type: 'function_call_output', call_id: call.id, output: await toolOutput(ctx, m, signal, false) }
       )
     }

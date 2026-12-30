@@ -1,6 +1,6 @@
 {
   "name": "dsh-codex-app-server",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Use a local, ChatGPT-signed-in Codex App Server as a DeepSeek Harness model provider.",
   "license": "MIT",
   "repository": {
@@ -11,6 +11,7 @@
   "main": "./src/index.mjs",
   "exports": {
     ".": "./src/index.mjs",
+    "./compact": "./src/compact.mjs",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },

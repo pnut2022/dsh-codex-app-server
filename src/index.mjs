@@ -2,6 +2,7 @@ import { connect, discover } from './server.mjs'
 import { threadCache } from './threads.mjs'
 import { exchange } from './turn.mjs'
 import { nativeBatch, nativeExchange, nativeStore, isNative } from './native.mjs'
+import { persistentPreset, persistentStore } from './persistent.mjs'
 
 export const name = 'dsh-codex-app-server'
 export const inject = ['llm', 'agents', 'sessionTitle', 'attachments', 'workingDirectory', 'agentPresets', 'tools', 'storageDomain']
@@ -25,6 +26,7 @@ export function createAdapter(ctx, open = connect) {
   const active = new Map()
   const threads = threadCache()
   const bindings = nativeStore(ctx)
+  const persistent = persistentStore(ctx, open)
   const windows = new Map()
   function observeWindow(model, value) {
     if (!Number.isSafeInteger(value) || value <= 0 || windows.get(model) === value) return
@@ -68,6 +70,7 @@ export function createAdapter(ctx, open = connect) {
   async function* stream(options) {
     // Auxiliary requests must never resume an unrelated paused tool call.
     const key = options.purpose || !options.sessionId ? Symbol() : options.sessionId
+    if (persistent.isCompacting(key)) throw Error('Wait for Codex compaction to finish before sending another message.')
     let turn = active.get(key)
     if (turn?.busy) throw Error('A Codex step is already running for this session.')
     if (turn && turn.model !== options.model) {
@@ -78,9 +81,11 @@ export function createAdapter(ctx, open = connect) {
       const agent = options.sessionId && ctx.agents.get(options.sessionId)
       const dir = agent && ctx.workingDirectory.get(agent.session)
       const controller = new AbortController()
+      const durable = !options.purpose && agent && ctx.agentPresets?.composedPreset(agent.ctx) === persistentPreset
+        ? { store: persistent, session: agent.session } : undefined
       const iter = !options.purpose && isNative(ctx, agent)
         ? nativeExchange(ctx, agent, options, dir, open, controller.signal, bindings, observeWindow)
-        : exchange(ctx, options, dir, open, controller.signal, threads, observeWindow)
+        : exchange(ctx, options, dir, open, controller.signal, threads, observeWindow, durable)
       turn = { controller, iter, model: options.model }
       active.set(key, turn)
     }
@@ -106,6 +111,18 @@ export function createAdapter(ctx, open = connect) {
   }
 
   return {
+    async compact({ agent, signal, rawInput }) {
+      if (rawInput.trim()) return { kind: 'error', text: 'Usage: /compact' }
+      if (active.has(agent.session.id) || agent.status && agent.status !== 'idle') {
+        return { kind: 'error', text: 'Wait for the current turn to finish.' }
+      }
+      try {
+        await persistent.compact(agent, signal)
+        return { kind: 'success', text: 'Codex 已压缩上下文，DSH 聊天记录保留。' }
+      } catch (error) {
+        return { kind: 'error', text: error.message }
+      }
+    },
     providerInfo: id => ({ id, name: 'Codex App Server · ChatGPT' }),
     providerRetryPolicy: () => undefined,
     imageRequestPricing: () => undefined,
@@ -145,23 +162,34 @@ function answeredReceipt(session, messages) {
 }
 
 export function apply(ctx) {
-  ctx.llm.registerAdapter([provider], createAdapter(ctx))
+  const adapter = createAdapter(ctx)
+  ctx.llm.registerAdapter([provider], adapter)
+  ctx.on('dsh-codex/compact', invocation => {
+    if (ctx.agentPresets.composedPreset(invocation.agent.ctx) === persistentPreset) {
+      return adapter.compact(invocation)
+    }
+  })
   // Enforce the cap in DSH as well as hiding the recruitment tool from
   // children. Other presets retain their own delegation policy.
   ctx.on('agent/created', ({ agent }) => {
-    if (ctx.agentPresets.composedPreset(agent.ctx) === 'codex-empty' &&
+    const preset = ctx.agentPresets.composedPreset(agent.ctx)
+    if (['codex-empty', persistentPreset].includes(preset) &&
         Math.max(agent.session.header.delegationDepth ?? 0, agent.options?.subagentDepth ?? 0) > 0) {
       agent.ctx.tools.restrict({ deny: ['subagent', 'interrupt_agent', 'wait_agent'] })
     }
   })
   // Give new Codex chats a local title before DSH schedules an auxiliary model.
   ctx.on('agent/pre-step', ({ agent, modelSelection, messages }, next) => {
+    const preset = agent && ctx.agentPresets?.composedPreset(agent.ctx)
+    if (preset === persistentPreset && modelSelection.provider !== provider) {
+      throw Error('Empty Persistent requires the Codex App Server · ChatGPT provider.')
+    }
     if (isNative(ctx, agent) && modelSelection.provider !== provider) {
       throw Error('Codex Native requires the Codex App Server · ChatGPT provider.')
     }
     if (isNative(ctx, agent)) nativeBatch(agent, messages)
     if (modelSelection.provider !== provider) return next()
-    if (answeredReceipt(agent.session, messages) && ctx.agentPresets.composedPreset(agent.ctx) === 'codex-empty') {
+    if (answeredReceipt(agent.session, messages) && ['codex-empty', persistentPreset].includes(preset)) {
       return Promise.resolve(next()).then(decision =>
         decision.kind === 'enter' && decision.messages.length === 1 && decision.messages[0] === messages[0]
           ? { ...decision, messages: [] } : decision)

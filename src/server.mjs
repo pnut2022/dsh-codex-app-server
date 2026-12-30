@@ -136,7 +136,7 @@ export async function connect(signal) {
 
   try {
     await rpc('initialize', {
-      clientInfo: { name: 'dsh_codex_app_server', version: '0.3.1' },
+      clientInfo: { name: 'dsh_codex_app_server', version: '0.4.0' },
       capabilities: { experimentalApi: true }
     })
     send({ method: 'initialized' })
