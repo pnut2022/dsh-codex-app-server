@@ -34,10 +34,20 @@ export async function toolOutput(ctx, message, signal, live = true) {
 export function toolsFor(options, directory) {
   // Compaction may be given the original schemas for prefix caching.
   if (options.purpose) return []
-  return (options.tools ?? []).map(({ name, description, parameters }) => ({
-    type: 'function', name, inputSchema: parameters, deferLoading: false,
-    description: description + (directory ? '\nDSH workspace root: ' + JSON.stringify(directory) + '.' : '')
-  }))
+  return (options.tools ?? []).map(({ name, description, parameters }) => {
+    if (name === 'subagent' && parameters?.properties?.agent_preset?.enum?.includes('codex-native')) {
+      description += ' Use agent_preset="codex-native" for a native Codex software engineer with project instructions and tools. Omit it for an Empty teammate.'
+    }
+    if (name === 'pwsh' && /persistent PowerShell/i.test(description)) {
+      // DSH 0.4 wraps the command in an expandable string without escaping
+      // Unicode double quotes. Even a literal here-string can fail silently.
+      description += ' Avoid literal curly double quotes in this shell, even in here-strings. Use 「」 or [char]0x201C and [char]0x201D.'
+    }
+    return {
+      type: 'function', name, inputSchema: parameters, deferLoading: false,
+      description: description + (directory ? '\nDSH workspace root: ' + JSON.stringify(directory) + '.' : '')
+    }
+  })
 }
 
 // These DSH inbox messages can start a fresh turn. A runtime snapshot,

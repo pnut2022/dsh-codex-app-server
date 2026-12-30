@@ -23,6 +23,20 @@ const done = [
 const result = { role: 'tool', toolCallId: 'one', content: [text('result')] }
 const collect = stream => Array.fromAsync(stream)
 
+test('warn on silent PowerShell quote failures without modifying or repeating the command', async () => {
+  const command = "Write-Output '“sample”'"
+  const invocation = event('item/tool/call', { tool: 'pwsh', callId: 'one', arguments: { command } }, 8)
+  const { run, servers } = setup({ events: [invocation, ...done] })
+  const tools = [{ ...options.tools[0], name: 'pwsh', description: 'Run commands in a persistent PowerShell shell.' }]
+  const chunks = await run({ tools })
+  assert.equal(JSON.parse(chunks.find(c => c.type === 'block-end').block.arguments).command, command)
+  await run({ tools, messages: [...options.messages, { ...result, content: [text('[exit code: 1]')] }] })
+  assert.equal(servers[0].sent.length, 1)
+  const items = servers[0].sent[0].result.contentItems
+  assert.equal(items[0].text, '[exit code: 1]')
+  assert.match(items[1].text, /partial writes/)
+})
+
 function setup(...scripts) {
   const events = {}, servers = []
   const ctx = {

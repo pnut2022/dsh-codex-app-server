@@ -1,9 +1,10 @@
 import { connect, discover } from './server.mjs'
 import { threadCache } from './threads.mjs'
 import { exchange } from './turn.mjs'
+import { nativeBatch, nativeExchange, nativeStore, isNative } from './native.mjs'
 
 export const name = 'dsh-codex-app-server'
-export const inject = ['llm', 'agents', 'sessionTitle', 'attachments', 'workingDirectory', 'agentPresets', 'tools']
+export const inject = ['llm', 'agents', 'sessionTitle', 'attachments', 'workingDirectory', 'agentPresets', 'tools', 'storageDomain']
 const provider = 'codex-app-server'
 
 // model/list does not report context capacity. Use a conservative DSH budget
@@ -23,6 +24,7 @@ function describe(model, contextWindow = 131072) {
 export function createAdapter(ctx, open = connect) {
   const active = new Map()
   const threads = threadCache()
+  const bindings = nativeStore(ctx)
   const windows = new Map()
   function observeWindow(model, value) {
     if (!Number.isSafeInteger(value) || value <= 0 || windows.get(model) === value) return
@@ -76,7 +78,9 @@ export function createAdapter(ctx, open = connect) {
       const agent = options.sessionId && ctx.agents.get(options.sessionId)
       const dir = agent && ctx.workingDirectory.get(agent.session)
       const controller = new AbortController()
-      const iter = exchange(ctx, options, dir, open, controller.signal, threads, observeWindow)
+      const iter = !options.purpose && isNative(ctx, agent)
+        ? nativeExchange(ctx, agent, options, dir, open, controller.signal, bindings, observeWindow)
+        : exchange(ctx, options, dir, open, controller.signal, threads, observeWindow)
       turn = { controller, iter, model: options.model }
       active.set(key, turn)
     }
@@ -152,6 +156,10 @@ export function apply(ctx) {
   })
   // Give new Codex chats a local title before DSH schedules an auxiliary model.
   ctx.on('agent/pre-step', ({ agent, modelSelection, messages }, next) => {
+    if (isNative(ctx, agent) && modelSelection.provider !== provider) {
+      throw Error('Codex Native requires the Codex App Server · ChatGPT provider.')
+    }
+    if (isNative(ctx, agent)) nativeBatch(agent, messages)
     if (modelSelection.provider !== provider) return next()
     if (answeredReceipt(agent.session, messages) && ctx.agentPresets.composedPreset(agent.ctx) === 'codex-empty') {
       return Promise.resolve(next()).then(decision =>

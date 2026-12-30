@@ -6,7 +6,7 @@
       config:
         id: codex-empty
         name: Empty
-        description: No preset persona. Shell, images and one level of DSH delegation.
+        description: No preset persona. Shell, images and one level of Empty or native Codex delegation.
         order: 4.1
         plugins:
           - id: persona
@@ -24,6 +24,7 @@
             config:
               provider: spawn
               toolName: subagent
+              allowedAgentPresets: [codex-empty, codex-native]
               maxDepth: 1
           - id: tool-subagent-control
             name: '@deepseek-ai/dsh-tool-subagent-control'
@@ -74,3 +75,21 @@
                 disabled: !!js process.platform !== 'win32'
                 config:
                   timeoutMs: 300000
+    - id: preset-codex-native
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: codex-native
+        name: Codex Native
+        description: Persistent native Codex engineer. Requires Codex App Server · ChatGPT.
+        order: 4.2
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: ''
+              complete: true
+              includeRuntimeContext: false
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: []

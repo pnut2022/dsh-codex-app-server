@@ -1,6 +1,6 @@
 {
   "name": "dsh-codex-app-server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Use a local, ChatGPT-signed-in Codex App Server as a DeepSeek Harness model provider.",
   "license": "MIT",
   "repository": {

@@ -55,15 +55,24 @@ export async function connect(signal) {
   })
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]()
   let seq = 0, failure, timer, closed = false
-  const abort = () => { if (child.exitCode === null && !child.killed) child.kill() }
-  const fail = err => { failure ??= err; abort() }
+  const kill = () => { if (child.exitCode === null && !child.killed) child.kill() }
+  let interrupt
+  const abort = () => {
+    if (!interrupt || !child.stdin.writable) return kill()
+    // Deliver an explicit stop before tearing down the persistent thread's
+    // client. No other turn can start on this connection after cancellation.
+    child.stdin.write(JSON.stringify({ id: ++seq, method: 'turn/interrupt', params: interrupt }) + '\n')
+    setTimeout(kill, 2000).unref()
+  }
+  const fail = err => { failure ??= err; kill() }
   child.once('close', () => rmdir(cwd, () => {}))
   child.on('error', fail)
   child.stdin.on('error', fail)
   child.stdout.on('error', fail)
-  function bind(next) {
+  function bind(next, activeTurn) {
     signal?.removeEventListener('abort', abort)
     signal = next
+    interrupt = activeTurn
     signal?.throwIfAborted()
     signal?.addEventListener('abort', abort, { once: true })
   }
@@ -80,7 +89,7 @@ export async function connect(signal) {
     signal?.removeEventListener('abort', abort)
     child.stdin.end()
     if (child.exitCode === null) {
-      const stop = setTimeout(abort, 1500).unref()
+      const stop = setTimeout(kill, 1500).unref()
       child.once('exit', () => clearTimeout(stop))
     }
   }
@@ -127,7 +136,7 @@ export async function connect(signal) {
 
   try {
     await rpc('initialize', {
-      clientInfo: { name: 'dsh_codex_app_server', version: '0.2.0' },
+      clientInfo: { name: 'dsh_codex_app_server', version: '0.3.0' },
       capabilities: { experimentalApi: true }
     })
     send({ method: 'initialized' })

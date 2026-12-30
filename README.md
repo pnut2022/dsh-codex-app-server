@@ -2,7 +2,7 @@
 
 在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 里选用本机已登录 ChatGPT 的 [Codex App Server](https://developers.openai.com/codex/app-server/)。模型、角色和工具各自独立。无需给 DSH 配置 OpenAI API Key。
 
-A community model provider for DSH. ChatGPT authentication stays in Codex. DSH owns the conversation, tools and approvals. The plugin has no runtime dependencies or build step.
+A community model provider for DSH. ChatGPT authentication stays in Codex. Empty delegates to either DSH teammates or persistent native Codex engineers in one DSH panel. The plugin has no runtime dependencies or build step.
 
 ## 安装
 
@@ -14,19 +14,42 @@ A community model provider for DSH. ChatGPT authentication stays in Codex. DSH o
 
 ```sh
 # DSH Desktop
-dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.2.0
+dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.3.0
 
 # DSH Web
-dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.2.0
+dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.3.0
 ```
 
-Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.2.0` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
+Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.3.0` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
 
-插件注册 `codex-app-server` 模型提供方及独立的 `codex-empty` 预设。安装包不更改默认模型、默认预设、团队开关或访问权限。已开始的会话保留各自的预设。
+插件注册 `codex-app-server` 模型提供方及 `codex-empty`、`codex-native` 两个预设。安装包不更改默认模型、默认预设、团队开关或访问权限。已开始的会话保留各自的预设。
+
+## 在 Empty 里招原生 Codex 工程师
+
+新建 **Empty** 会话，模型选 **Codex App Server · ChatGPT**。平时只需和主会话讲话，例如
+
+> 你负责定目标和验收。需要编程时，用 subagent 招一名 codex-native 软件工程师，取名 engineer。先告诉他允许改哪些文件、怎么测试。以后返工用 send_message 找同一个人。其他成员用 Empty。
+
+| `subagent` 的 `agent_preset` | 谁负责实际工作 | 适合的任务 |
+| --- | --- | --- |
+| 省略或 `codex-empty` | DSH 空人设、持久 Shell、读图和成员消息 | 评审、策划、数值 |
+| `codex-native` | 本机 Codex 的默认指令、项目上下文、Skills 与工具 | 编程、调试、测试 |
+
+两个选项共用 DSH 的成员目录和控制工具。可用 `name` 指定小写英文名，如 `engineer`，用 `description` 写面板中显示的中文任务名。无需安装一次性 Codex 子智能体插件，也无需开启 Agent Teamwork。直接选择 **Codex Native** 会让当前会话自己运行原生 Codex。若需要主会话管理团队，请选 **Empty**。
+
+在主会话右上方打开**会话面板 → 子智能体**，点成员行尾箭头打开右栏。展开耗时、分析和首行即可查看 Native 的公开进度、命令状态、退出码和文件名摘要。这里不会转发内部推理、完整终端输出或补丁。最终答复单独交回在线主会话。
+
+可以在右栏追问，也可以让主会话转达。直接发给成员的消息留在该成员的对话里。主会话可能只收到结果，涉及需求变更时建议由主会话转达。成员运行期间，普通发送排到下一轮，**插话发送**会尝试用 `turn/steer` 当场补充文字。已进入最终回答、带附件或原轮已结束时按 DSH 队列继续。停止操作会请求 `turn/interrupt`，已完成的文件修改仍会保留。
+
+### 原生线程和权限
+
+- 每位 Native 成员独占一条持久 Codex 线程。完成后可以释放进程，下次使用 `thread/resume` 续接。DSH 的 `codex_native` 存储只记录会话与线程的映射、工作目录和创建时间。对话另由 DSH 与本机 Codex 各自保存。卸载插件不会清除历史。
+- Native 使用 Codex 原生上下文管理。请保留相同账号、工作目录与 Codex 数据目录。线程缺失、工作区变化或从已有对话分支时，插件可能拒绝继续，以免重放旧命令。此时请在主会话招新成员重新交代任务。
+- Native 读取 DSH 会话的沙箱模式，要求 Codex 返回相符的模式。权限由本机 Codex 执行，使用非交互审批 `never`，不会弹窗申请扩大权限。DSH 工具白名单不控制 Codex 内置工具、已配置的 MCP 服务或项目钩子。**Full Access 会让原生工程师也能访问工作区以外的文件。** 请只在可信项目使用，尽量选择工作区内修改。插件请求关闭 Codex 额外的原生多代理功能，成员统一由 DSH 创建。
 
 ## Empty 与子代理
 
-Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。主会话可以用 `subagent` 创建独立会话，用 `list_agents` 查成员，用 `send_message` 追问或续接，用 `wait_agent` 等回报，用 `interrupt_agent` 中断工作。子级只保留 Shell、读图、查成员及发消息。最多委派一层，并发上限沿用 DSH 的子智能体设置。无需打开 Agent Teamwork。
+Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。主会话可以用 `subagent` 创建独立会话，用 `list_agents` 查成员，用 `send_message` 追问或续接，用 `wait_agent` 等回报，用 `interrupt_agent` 中断工作。Empty 子级只保留 Shell、读图、查成员及发消息。最多委派一层，并发上限沿用 DSH 的子智能体设置。无需打开 Agent Teamwork。
 
 [DSH spawn](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-rc.1/packages/subagent/subagent-spawn-in-process) 为成员创建新对话。父级要在派单中交代所需信息。默认继承模型选择和工作目录，成员共用文件，建议把不同文件交给不同成员。Full Access 下成员也可以更改本机文件。通过 Shell 另起的 `codex exec` 进程不加入 DSH 的成员树。
 
@@ -38,11 +61,13 @@ Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。
 
 ### 空人设的边界
 
-Empty 的主、子会话都使用空人设。适配器向 Codex 显式传入空的 `baseInstructions` 和 `developerInstructions`。保留工具声明、必要运行环境、通讯身份、委派任务和交付说明。子代理不会自动继承父对话历史。服务端自身的指令不在插件控制范围内。
+使用 Empty 预设的主、子会话都使用空人设。适配器向 Codex 显式传入空的 `baseInstructions` 和 `developerInstructions`。保留工具声明、必要运行环境、通讯身份、委派任务和交付说明。子代理不会自动继承父对话历史。服务端自身的指令不在插件控制范围内。Native 会话省略这两个指令覆盖项。
 
 在测试版本上，使用隔离的本地模型端点对比了三种输入。省略 `baseInstructions` 时隔离线程拒绝启动。单个空格仍生成一条开发者消息。空字符串只留下工具定义和用户输入。
 
-## 工作方式
+## Empty 和其他 DSH 预设的工作方式
+
+- 在 DSH 0.4 Windows 的持久 PowerShell 工具说明中提示规避中文弯双引号的转义问题。遇到含弯双引号且返回非零退出码的命令时，附上诊断提示。原命令不会被自动改写或重试。
 
 - 通过本地 stdio 连接 Codex，用 `account/read` 确认登录类型，用 `model/list` 取得可见模型、图片能力和推理等级。插件不读取登录文件，也不导出账号令牌。
 - 每个会话使用隔离的临时 Codex 线程。插件要求 Codex 确认预期模型、只读沙箱与工具隔离。模型只能通过 DSH 当前提供的工具请求操作。**DSH 的 Full Access 仍可让这些工具修改本机文件。** 执行权限取决于所用 DSH profile。
@@ -63,8 +88,8 @@ Empty 的主、子会话都使用空人设。适配器向 Codex 显式传入空�
 | 变量 | 作用 |
 | --- | --- |
 | `DSH_CODEX_BIN` | 指定 Codex 原生可执行文件绝对路径。Windows 默认先查 Microsoft Store 安装，再查 PATH 中的 `codex.exe`。 |
-| `DSH_CODEX_COMPACTION=dsh` | 只请求 DSH 的文字摘要，省去并行的原生压缩。 |
-| `DSH_CODEX_REUSE=0` | 每个用户回合新建线程，同时停用跨回合的原生压缩。 |
+| `DSH_CODEX_COMPACTION=dsh` | 在 Native 以外的预设中，只请求 DSH 的文字摘要，省去并行的原生压缩。 |
+| `DSH_CODEX_REUSE=0` | 只对临时线程生效。每个用户回合新建线程，同时停用跨回合的原生压缩。 |
 | `DSH_CODEX_DEBUG=1` | 在 DSH 主机日志中显示复用、压缩及回退状态。 |
 
 ## 验证及卸载

@@ -1,6 +1,20 @@
 import { fingerprint, identity } from './threads.mjs'
 import { newInbox, request, split, toolOutput, toolsFor } from './messages.mjs'
 
+// DSH uses the last sample for context pressure. Summing every prompt in
+// a multi-tool turn would greatly overstate the live context.
+export function usageChunk(usage) {
+  const cached = usage.cachedInputTokens ?? 0
+  const written = usage.cacheWriteInputTokens ?? 0
+  return { type: 'usage', usage: {
+    inputTokens: Math.max(0, usage.inputTokens - cached - written),
+    cacheReadTokens: cached, outputTokens: usage.outputTokens,
+    ...(written ? { cacheWriteTokens: written } : {}),
+    ...(usage.reasoningOutputTokens ? { reasoningTokens: usage.reasoningOutputTokens } : {}),
+    ...(usage.totalTokens === usage.inputTokens + usage.outputTokens ? { totalTokens: usage.totalTokens } : {})
+  } }
+}
+
 function checkThread(start, model) {
   if (start.isolatedDynamicTools !== true || start.instructionSources?.length !== 0 ||
       start.sandbox?.type !== 'readOnly' || start.sandbox.networkAccess !== false ||
@@ -60,7 +74,8 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
     while (true) {
       const { id, method, params: p } = await server.next()
       if (method === 'item/tool/call' && id != null) {
-        if (p?.threadId !== threadId || !dynamicTools.some(t => t.name === p.tool) ||
+        const tool = dynamicTools.find(t => t.name === p?.tool)
+        if (p?.threadId !== threadId || !tool ||
             p.namespace || !p.callId || seenCalls.has(p.callId)) {
           throw Error('Unexpected or duplicate tool request from Codex.')
         }
@@ -79,6 +94,13 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
         const result = step.messages.findLast(m => m.role === 'tool' && m.toolCallId === p.callId)
         if (!result) throw Error('Missing DSH tool result. Stopped to avoid executing the command twice.')
         const contentItems = await toolOutput(ctx, result, signal)
+        // The DSH wrapper catches parser exceptions and sometimes reports
+        // only a numeric status. Diagnose without ever retrying a write.
+        if (p.tool === 'pwsh' && /persistent PowerShell/i.test(tool.description) &&
+            /[“”]/.test(p.arguments?.command) &&
+            contentItems.some(item => /\[exit code: [1-9]\d*\]/.test(item.text))) {
+          contentItems.push({ type: 'inputText', text: 'DSH PowerShell may have misparsed curly double quotes. Check for partial writes before retrying. Use [char]0x201C and [char]0x201D for literal curly quotes.' })
+        }
         if (inbox.length) {
           if (!startedTurn?.turn?.id) throw Error('Codex did not provide a turn ID for incoming messages.')
           await server.rpc('turn/steer', { threadId, expectedTurnId: startedTurn.turn.id, input: inbox })
@@ -140,19 +162,7 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
           parked = true
         }
         yield* endText()
-        if (usage) {
-          const cached = usage.cachedInputTokens ?? 0
-          const written = usage.cacheWriteInputTokens ?? 0
-          // DSH uses this sample for context pressure. Summing every prompt
-          // in a multi-tool turn would greatly overstate the live context.
-          yield { type: 'usage', usage: {
-            inputTokens: Math.max(0, usage.inputTokens - cached - written),
-            cacheReadTokens: cached, outputTokens: usage.outputTokens,
-            ...(written ? { cacheWriteTokens: written } : {}),
-            ...(usage.reasoningOutputTokens ? { reasoningTokens: usage.reasoningOutputTokens } : {}),
-            ...(usage.totalTokens === usage.inputTokens + usage.outputTokens ? { totalTokens: usage.totalTokens } : {})
-          } }
-        }
+        if (usage) yield usageChunk(usage)
         yield { type: 'finish', reason: { kind: 'stop' } }
         return
       }
