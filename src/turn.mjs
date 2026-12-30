@@ -24,20 +24,24 @@ function checkThread(start, model) {
   return start.thread.id
 }
 
+function lastCheckpoint(messages) {
+  const checkpoint = messages.findLast(m => m.source?.kind === 'compact-checkpoint')
+  return checkpoint?.source.compactionId ?? checkpoint?.id ?? checkpoint
+}
+
 // One Codex turn may span multiple DSH steps. Suspend at each tool request
 // until the harness has applied its own permission policy and run the tool.
 export async function* exchange(ctx, options, directory, open, signal, threads, observeWindow) {
   const { persona, current } = split(options)
   const dynamicTools = toolsFor(options, directory)
   const scope = identity(options.model, directory, persona, dynamicTools)
-  const prefix = options.messages.slice(0, current)
   const key = options.sessionId
-  const cached = !options.purpose && threads.resume(key, scope, prefix)
-  let server = cached?.server, threadId = cached?.threadId, checkpoint, parked = false
+  const cached = !options.purpose && threads.resume(key, scope, options.messages.slice(0, current))
+  let server = cached?.server, threadId = cached?.threadId, parked = false
   let transcript = options.messages
+  const initialCheckpoint = lastCheckpoint(transcript)
   try {
-    const { history, input } = await request(ctx, options, cached?.skip)
-    if (options.purpose === 'compaction') checkpoint = threads.checkpoint(key, options.model, prefix, signal)
+    const { history, input } = await request(ctx, options, cached ? current : 0)
     if (cached) server.bind(signal)
     else {
       server = await open(signal)
@@ -152,13 +156,11 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
         yield* endActivity()
         if (p.turn.status !== 'completed') throw Error(p.turn.error?.message ?? p.turn.status)
         if (!text.trim()) throw Error('Codex returned no final text.')
-        if (checkpoint) {
-          await checkpoint.save(text)
-          checkpoint = undefined
-        }
-        if (!options.purpose && key && !signal.aborted) {
+        // DSH can commit a summary while a tool is running. Finish the tool
+        // turn, but never cache its old context under the shortened history.
+        if (!options.purpose && key && !signal.aborted && initialCheckpoint === lastCheckpoint(transcript)) {
           const answer = { role: 'assistant', content: [{ type: 'text', text }] }
-          threads.park(key, { server, threadId, scope, model: options.model, history: fingerprint([...transcript, answer]) })
+          threads.park(key, { server, threadId, scope, history: fingerprint([...transcript, answer]) })
           parked = true
         }
         yield* endText()
@@ -168,7 +170,6 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
       }
     }
   } finally {
-    checkpoint?.close()
     if (!parked) server?.close()
   }
 }

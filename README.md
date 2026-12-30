@@ -14,13 +14,13 @@ A community model provider for DSH. ChatGPT authentication stays in Codex. Empty
 
 ```sh
 # DSH Desktop
-dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.3.0
+dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.3.1
 
 # DSH Web
-dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.3.0
+dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.3.1
 ```
 
-Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.3.0` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
+Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.3.1` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
 
 插件注册 `codex-app-server` 模型提供方及 `codex-empty`、`codex-native` 两个预设。安装包不更改默认模型、默认预设、团队开关或访问权限。已开始的会话保留各自的预设。
 
@@ -77,9 +77,11 @@ Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。
 
 ### 上下文压缩
 
-使用 DSH 自带的 `/compact` 或自动压缩。当压缩范围与活跃线程的历史完全一致时，插件同时调用 [`thread/compact/start`](https://learn.chatgpt.com/docs/app-server) 和 DSH 的文字摘要流程。具体压缩后端由 Codex 决定。前者保留在线程内部，后者使 DSH 可以显示摘要并在进程退出后恢复。两条路径会增加用量，压缩时可能需要额外等待。
+Empty、Minimal 等由 DSH 管理历史的会话使用 DSH 的 `/compact` 和自动压缩。DSH 调用配置的摘要模型生成可读文字，插件不再额外发起 `thread/compact/start`。无需设置 `DSH_CODEX_COMPACTION`。
 
-插件只有在收到原生压缩完成事件并匹配 DSH 写入的摘要后，才复用压缩后的线程。没有匹配的线程、历史被裁剪或原生压缩失败时使用 DSH 的可读摘要。对话很短时，DSH 可能拒绝比原文更长的摘要，此时保留原历史。重启后无法恢复临时线程的内部状态。
+DSH 写入摘要后，下一轮从该摘要和保留的近期消息重建线程，重启后也使用同一份历史。若工具还在执行，当前回合会先收完工具结果。摘要生成失败或被 DSH 拒绝时，原历史仍然有效。
+
+Codex Native 工程师使用独立的持久线程，压缩继续由 Codex 管理。插件不修改 Codex 自身的自动压缩阈值。
 
 ### 可选的环境变量
 
@@ -88,13 +90,12 @@ Empty 复用 DSH 的持久 Shell、读图、上下文压缩及子代理服务。
 | 变量 | 作用 |
 | --- | --- |
 | `DSH_CODEX_BIN` | 指定 Codex 原生可执行文件绝对路径。Windows 默认先查 Microsoft Store 安装，再查 PATH 中的 `codex.exe`。 |
-| `DSH_CODEX_COMPACTION=dsh` | 在 Native 以外的预设中，只请求 DSH 的文字摘要，省去并行的原生压缩。 |
-| `DSH_CODEX_REUSE=0` | 只对临时线程生效。每个用户回合新建线程，同时停用跨回合的原生压缩。 |
-| `DSH_CODEX_DEBUG=1` | 在 DSH 主机日志中显示复用、压缩及回退状态。 |
+| `DSH_CODEX_REUSE=0` | 只对临时线程生效。每个用户回合新建线程。 |
+| `DSH_CODEX_DEBUG=1` | 在 DSH 主机日志中显示线程复用及历史重建状态。 |
 
 ## 验证及卸载
 
-在仓库根目录运行 `npm test`，离线测试使用模拟 App Server。真实会话会使用登录账号的额度。可以在测试目录放一张图片和一个文本文件，请模型各读取一次，随后执行 `/compact`，再要求它不调用工具复述两份材料中的关键信息。重启后再试一次，可分别验证原生复用和 DSH 摘要恢复。
+在仓库根目录运行 `npm test`，离线测试使用模拟 App Server。真实会话会使用登录账号的额度。可以在测试目录放一张图片和一个文本文件，请模型各读取一次，随后执行 `/compact`。确认 DSH 采纳摘要后，在重启前后分别要求模型不调用工具复述两份材料中的关键信息，检查摘要恢复效果。
 
 要卸载，先把默认预设切回原生模式、默认模型切回其他提供方，退出 DSH，再运行对应命令并重启。
 

@@ -51,9 +51,10 @@ function setup(...scripts) {
     assert.ok(script, 'an unexpected process was started')
     const queue = [...(script.events ?? done)]
     const server = {
-      sent: [], cwd: 'isolated', signal, alive: script.live ?? false,
+      sent: [], calls: [], cwd: 'isolated', signal, alive: script.live ?? false,
       bind(next) { this.signal = next },
       async rpc(method, params) {
+        this.calls.push(method)
         this[method] = params
         if (method === 'turn/start') return { turn: { id: 'turn-1' } }
         if (method === 'model/list') return { data: [{ model, displayName: 'Example', inputModalities: ['text', 'image', 'audio'] }] }
@@ -192,38 +193,75 @@ test('idle and cancellation dispose pending work, a later message can start clea
 
 const ok = { role: 'assistant', content: [text('OK')] }
 const compact = { purpose: 'compaction', messages: [...options.messages, ok, { role: 'user', content: [text('Summarize.')] }] }
-const checkpoint = { role: 'user', source: { kind: 'compact-checkpoint' }, content: [text('header'), text('OK'), text('tail')] }
-const compactDone = [
-  event('item/completed', { item: { type: 'contextCompaction' } }),
-  event('turn/completed', { turn: { status: 'completed' } })
-]
+const checkpoint = { role: 'user', source: { kind: 'compact-checkpoint', compactionId: 'c1' }, content: [text('header'), text('OK'), text('tail')] }
 
-test('native compaction runs on the live thread and a separate DSH checkpoint survives restart', async () => {
-  const { run, servers, ctx } = setup({ live: true, events: [...done, ...compactDone, ...done] }, {})
+test('one tool-free summary replaces a warm prefix and replays identically after restart', async () => {
+  const { run, servers, ctx } = setup({ live: true }, {}, { live: true, events: [...done, ...done] })
   await run()
   await run(compact)
-  assert.equal(servers[0]['thread/compact/start'].threadId, 't')
+  assert.equal(servers.length, 2)
+  assert.deepEqual(servers[0].calls, ['thread/start', 'turn/start'])
+  assert.deepEqual(servers[1].calls, ['thread/start', 'thread/inject_items', 'turn/start'])
   assert.deepEqual(servers[1]['thread/start'].dynamicTools, [])
-  await run({ messages: [checkpoint, user('recall')] })
-  assert.equal(servers[0]['thread/inject_items'], undefined)
-  assert.equal(servers[0]['turn/start'].input[0].text, 'recall')
+  assert.equal(servers[1]['turn/start'].input[0].text, 'Summarize.')
+  assert.ok(servers[1].closed)
+
+  const messages = [checkpoint, user('kept'), ok, user('recall')]
+  await run({ messages })
+  assert.ok(servers[0].closed)
+  const history = servers[2]['thread/inject_items'].items
+  assert.deepEqual(history.map(m => m.content.map(c => c.text)), [['header', 'OK', 'tail'], ['kept'], ['OK']])
+  assert.equal(servers[2]['turn/start'].input[0].text, 'recall')
+  await run({ messages: [...messages, ok, user('continue')] })
+  assert.equal(servers.length, 3)
   ctx.dispose()
   assert.ok(servers.every(s => s.closed))
 
   const restarted = setup({})
-  await restarted.run({ messages: [checkpoint, user('recall')] })
-  assert.equal(restarted.servers[0]['thread/inject_items'].items[0].content[1].text, 'OK')
+  await restarted.run({ messages })
+  assert.deepEqual(restarted.servers[0]['thread/inject_items'].items, history)
 })
 
-test('a rejected DSH checkpoint or failed native compaction never replaces history', async () => {
-  for (const events of [compactDone, [event('turn/completed', { turn: { status: 'failed' } })]]) {
-    const { run, servers } = setup({ live: true, events: [...done, ...events] }, {}, {})
+test('rejected or failed summaries leave the original thread reusable', async () => {
+  const failed = event('turn/completed', { turn: { status: 'failed', error: { message: 'summary failed' } } })
+  for (const events of [done, [failed]]) {
+    const { run, servers, ctx } = setup({ live: true, events: [...done, ...done] }, { events })
     await run()
-    await run(compact)
+    if (events === done) await run(compact)
+    else await assert.rejects(run(compact), /summary failed/)
+    assert.ok(servers[1].closed)
     await run({ messages: [...options.messages, ok, user('next')] })
-    assert.ok(servers[0].closed)
-    assert.equal(servers[2]['thread/inject_items'].items[0].content[0].text, 'hello')
+    assert.equal(servers.length, 2)
+    assert.deepEqual(servers[0].calls, ['thread/start', 'turn/start', 'turn/start'])
+    assert.equal(servers[0]['turn/start'].input[0].text, 'next')
+    ctx.dispose()
   }
+})
+
+test('a checkpoint committed during a tool call retires the old thread after one result', async () => {
+  const { run, servers } = setup({ live: true, events: [call, ...done] }, {}, {})
+  await run()
+  await run(compact)
+  const messages = [checkpoint, result]
+  await run({ messages })
+  assert.equal(servers[0].sent.length, 1)
+  assert.ok(servers[0].closed)
+  await run({ messages: [...messages, ok, user('continue')] })
+  assert.equal(servers[2]['thread/inject_items'].items[0].content[1].text, 'OK')
+  assert.equal(servers[0].sent.length, 1)
+})
+
+test('reprojecting the same checkpoint during a tool call keeps the shortened thread reusable', async () => {
+  const { run, servers, ctx } = setup({ live: true, events: [call, ...done, ...done] })
+  const messages = [checkpoint, { ...user('lookup'), id: 'request' }]
+  await run({ messages })
+  const afterTool = [...structuredClone(messages), result]
+  await run({ messages: afterTool })
+  await run({ messages: [...afterTool, ok, user('again')] })
+  assert.equal(servers.length, 1)
+  assert.equal(servers[0].sent.length, 1)
+  assert.equal(servers[0]['turn/steer'], undefined)
+  ctx.dispose()
 })
 
 test('identical prefixes reuse a server, edits and tool changes invalidate it', async () => {
