@@ -46,7 +46,7 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
     if (durable) {
       if (persona) throw Error('Empty Persistent requires an empty DSH persona.')
       server = await open(signal)
-      binding = await durable.store.attach(server, durable.session, directory, options, current, dynamicTools)
+      binding = await durable.store.attach(server, durable.agent, directory, options, current, dynamicTools)
       threadId = binding.threadId
     }
     const { history, input } = await request(ctx, options, cached ? current : binding?.skip, durable ? namespace : undefined)
@@ -62,7 +62,10 @@ export async function* exchange(ctx, options, directory, open, signal, threads, 
       threadId = checkThread(start, options.model)
     }
     if (history.length) await server.rpc('thread/inject_items', { threadId, items: history })
-    const startedTurn = await server.rpc('turn/start', { threadId, input, environments: [], effort: options.reasoningEffort })
+    const startedTurn = await server.rpc('turn/start', {
+      threadId, input, environments: [], effort: options.reasoningEffort,
+      ...(binding && { additionalContext: binding.additionalContext })
+    })
     if (durable) server.bind(signal, { threadId, turnId: startedTurn.turn.id })
 
     const waitForModel = () => server.watchdog(420000, 'No Codex activity for seven minutes. Check the connection and retry.')

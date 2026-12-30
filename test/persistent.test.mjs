@@ -20,7 +20,7 @@ const call = (tool, i, namespace = 'dsh') => event('item/tool/call', { tool, nam
 function setup(rows = new Map(), scripts = [{}]) {
   const calls = [], sent = [], hooks = {}, opened = []
   const session = { id: 'parent', header: { createdAt: 11 }, deriveMessages: () => [user('a'), answer] }
-  const agent = { session, ctx: {}, status: 'idle' }
+  const agent = { session, ctx: { get: () => undefined }, status: 'idle' }
   const ctx = {
     agentPresets: { composedPreset: () => 'codex-persistent' },
     storageDomain: { async open(spec) {
@@ -87,6 +87,43 @@ test('persistent turns use direct DSH tools and resume the same thread after one
   assert.equal(b.calls[2].params.threadId, 't')
   assert.deepEqual(b.calls[2].params.config, start.config)
   assert.deepEqual(b.calls[3].params.input, [{ type: 'text', text: 'b' }])
+})
+
+test('DSH shell policy follows the current session on resume without changing native permissions or tools', async () => {
+  const a = setup(new Map(), [{}, {}, {}])
+  let mode
+  a.agent.ctx.get = name => {
+    assert.equal(name, 'sandboxPolicy')
+    return { resolve({ session }) {
+      assert.equal(session, a.agent.session)
+      return { mode }
+    } }
+  }
+  const history = []
+  for (mode of ['danger-full-access', 'read-only', 'workspace-write']) {
+    history.push(user(mode))
+    await a.run(history)
+    history.push(answer)
+    const thread = a.calls.at(-2).params
+    assert.equal(thread.sandbox, 'read-only')
+    assert.equal(thread.developerInstructions, '')
+    const note = a.calls.at(-1).params.additionalContext.dsh_shell
+    assert.equal(note.kind, 'application')
+    assert.match(note.value, /dsh\.pwsh/)
+    assert.ok(note.value.includes(mode + ' ('))
+    assert.equal(note.value.includes('project writes allowed'), mode !== 'read-only')
+    assert.equal(note.value.includes('Full Access'), mode === 'danger-full-access')
+  }
+  assert.deepEqual(a.methods(), ['thread/start', 'turn/start', 'thread/resume', 'turn/start', 'thread/resume', 'turn/start'])
+})
+
+test('shell context names only available tools and never guesses a missing write grant', async () => {
+  const a = setup()
+  await a.run(undefined, { tools: [{ ...tools[0], name: 'bash' }] })
+  assert.match(a.calls.at(-1).params.additionalContext.dsh_shell.value, /dsh\.bash.*unknown/)
+  const b = setup()
+  await b.run(undefined, { tools: tools.slice(1) })
+  assert.deepEqual(b.calls.at(-1).params.additionalContext, {})
 })
 
 test('after editing, branching or changing tools, only visible history is injected into a fresh thread', async () => {

@@ -6,7 +6,7 @@ A community model provider for DSH. ChatGPT authentication stays in Codex. Empty
 
 ## 安装
 
-已实测 Windows、DSH `0.4.0-rc.1` 的 Web 运行时和 Codex `0.180.0-alpha.5.1`。需要支持 `isolatedDynamicTools` 和 `thread/inject_items` 的 App Server。其他版本与平台尚未验证。使用本机可信的单用户 DSH 实例。
+已在 Windows 上测试 DSH `0.4.0-rc.1` 的 Web 运行时和 Codex `0.180.0-alpha.5.1`。另用 DSH Desktop `0.4.0-rc.2` 自带的 SDK 验证了 Empty Persistent 在新会话和续接会话中的 Shell 权限。需要支持 `isolatedDynamicTools` 和 `thread/inject_items` 的 App Server，实验预设还使用 `turn/start` 的 `additionalContext`。使用本机可信的单用户 DSH 实例。
 
 1. 在 Codex Desktop 或 CLI 用 ChatGPT 登录。CLI 用户可用 `codex login status` 检查。
 2. 退出要更新的 DSH 实例。选用对应 profile 的一条命令。
@@ -14,13 +14,13 @@ A community model provider for DSH. ChatGPT authentication stays in Codex. Empty
 
 ```sh
 # DSH Desktop
-dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.4.0
+dsh plugin --profile desktop add github:pnut2022/dsh-codex-app-server#v0.4.1
 
 # DSH Web
-dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.4.0
+dsh plugin --profile web add github:pnut2022/dsh-codex-app-server#v0.4.1
 ```
 
-Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.4.0` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
+Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShell，用 `& ".\resources\runtime\cli\bin\dsh.cmd"` 替换命令中的 `dsh`。网络受限时，下载并解压仓库，把 `github:…#v0.4.1` 换成该目录的绝对路径。以本地目录安装时需保留该目录。
 
 插件注册 `codex-app-server` 模型提供方和下列三个预设。安装包不更改默认模型、默认预设、团队开关或访问权限。已开始的会话保留各自的预设。
 
@@ -35,6 +35,7 @@ Windows 桌面版若未把 `dsh` 加入 PATH，可在安装目录打开 PowerShe
 新建对话，选 **Empty Persistent (实验)** 和 **Codex App Server · ChatGPT**。继续在 DSH 里交代任务、查看成员和验收。普通成员默认用 Empty，工程师可指定 `codex-native`。团队开关无需调整。想切回稳定版时另开 Empty 对话即可。
 
 - 预设 ID 是 `codex-persistent`。它传入空人设，关闭 Codex 的技能说明、原生多智能体及环境上下文。Codex 的工作目录是临时空目录，执行沙箱为只读。项目 Shell、读图和派单都使用 `dsh` 命名空间，按 DSH 自己的权限执行。**DSH Full Access 仍然可以写项目及其他目录。**
+- 从 `0.4.1` 起，适配器在每轮开始时读取当前 DSH 会话的沙箱策略。它通过应用上下文 `dsh_shell` 说明 `dsh.pwsh` 或 `dsh.bash` 的项目权限，避免把 Codex 临时目录的只读限制误套到项目上。升级后可在原会话继续，权限和审批设置保持原样。若先前的回复说文件没有保存，请先核对现有文件，再明确要求保存。插件不会自动重放旧任务。
 - 本机测试的 Windows 环境下有 7 个直接调用的 DSH 工具。额外出现的 `functions.exec` 用于运行 JavaScript，`functions.wait` 等待脚本，`functions.send_message_to_user_async` 发送本轮内的公开消息。脚本等待与 DSH 的 `wait_agent` 各自独立。插件请求排除原生 Shell 等嵌套工具。此模式没有开启显式工具隔离，其他 Codex 版本、账号和本地配置的实际工具列表可能不同。
 - 自动压缩由 Codex 决定。空闲时输入 `/compact` 可手动触发一次 [App Server 原生压缩](https://learn.chatgpt.com/docs/app-server)。压缩后端由 Codex 和模型服务决定。DSH 保留原聊天记录，不再为同一次压缩请求文字摘要。另一个进程或独立客户端不应同时修改这条 Codex 线程。
 - DSH 和本机 Codex 分别保存会话。DSH 存储域 `codex_persistent` 仅记录线程关联、工作目录、模型、创建时间、消息数和校验值。每轮结束释放进程，下一轮历史匹配时通过 `thread/resume` 续接。同一回合的工具调用共用一个进程。模型或工具变化、历史编辑、分支、上轮未完成时，从 DSH 可见历史新建线程，超长历史可能需要额外处理。原线程丢失或工作目录变化时会报错。请保留相同账号和 Codex 数据目录。

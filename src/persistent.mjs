@@ -4,6 +4,29 @@ import { bindingStore, fingerprint, identity } from './threads.mjs'
 export const persistentPreset = 'codex-persistent'
 export const namespace = 'dsh'
 
+const shellPolicies = new Map([
+  ['read-only', 'read-only (no file writes)'],
+  ['workspace-write', 'workspace-write (project writes allowed)'],
+  ['danger-full-access', 'danger-full-access (Full Access, project writes allowed)']
+])
+
+// Codex describes its own temporary sandbox as read-only. The project shell
+// belongs to DSH. Report its current policy as application context, outside
+// the persona and tool schemas, so a change also reaches an existing thread.
+function shellContext(agent, tools) {
+  const shell = tools.find(t => t.name === 'pwsh' || t.name === 'bash')
+  if (!shell) return {}
+  const mode = agent.ctx.get('sandboxPolicy')?.resolve({ session: agent.session }).mode
+  return {
+    dsh_shell: {
+      kind: 'application',
+      value: 'The read-only Codex sandbox applies to native tools in a temporary directory. ' +
+        'The project shell ' + namespace + '.' + shell.name + ' runs under a separate DSH policy: ' +
+        (shellPolicies.get(mode) ?? 'unknown') + '. Respect DSH approvals and report actual tool errors.'
+    }
+  }
+}
+
 // Thread-local overrides only. Keep DSH tools direct, including image outputs.
 // Never pass the game directory to the non-isolated Codex executor.
 const config = {
@@ -79,9 +102,11 @@ export function persistentStore(ctx, open) {
     return { table, row }
   }
 
-  async function attach(server, session, cwd, options, current, tools) {
+  async function attach(server, agent, cwd, options, current, tools) {
+    const { session } = agent
     if (session.id !== options.sessionId) throw Error('Empty Persistent session mismatch.')
     const { table, row } = await lookup(session, cwd)
+    const additionalContext = shellContext(agent, tools)
     const scope = identity(options.model, cwd, config, tools)
     // An edit, fork, interrupted turn or a changed tool schema must not reuse
     // hidden history from the old timeline. Inject visible history once.
@@ -92,7 +117,7 @@ export function persistentStore(ctx, open) {
       createdAt: session.header.createdAt, cwd: resolve(cwd), model: options.model, scope, threadId
     }
     return {
-      threadId, skip: reuse ? row.count : 0,
+      threadId, additionalContext, skip: reuse ? row.count : 0,
       // Mark the binding dirty before mutating Codex history. A crash cannot
       // silently associate an unfinished tool turn with the previous prefix.
       begin: () => table.put(session.id, { ...record, history: null, count: 0 }),

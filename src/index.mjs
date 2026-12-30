@@ -82,7 +82,7 @@ export function createAdapter(ctx, open = connect) {
       const dir = agent && ctx.workingDirectory.get(agent.session)
       const controller = new AbortController()
       const durable = !options.purpose && agent && ctx.agentPresets?.composedPreset(agent.ctx) === persistentPreset
-        ? { store: persistent, session: agent.session } : undefined
+        ? { store: persistent, agent } : undefined
       const iter = !options.purpose && isNative(ctx, agent)
         ? nativeExchange(ctx, agent, options, dir, open, controller.signal, bindings, observeWindow)
         : exchange(ctx, options, dir, open, controller.signal, threads, observeWindow, durable)
